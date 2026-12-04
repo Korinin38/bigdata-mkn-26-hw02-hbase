@@ -1,0 +1,37 @@
+name: hbase-homework
+services:
+  hbase:
+    image: hbase-homework-server:2.6.3
+    build:
+      context: .
+      dockerfile: docker/server/Dockerfile
+    hostname: hbase
+    init: true
+    ports:
+      - "127.0.0.1:16010:16010"
+    volumes:
+      - hbase-data:/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:16010/master-status', timeout=5).read(); import socket; socket.create_connection(('localhost', 9090), timeout=5).close()"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    stop_grace_period: 60s
+  client:
+    image: hbase-homework-client:py3.12
+    build:
+      context: .
+      dockerfile: docker/client/Dockerfile
+    init: true
+    environment:
+      HBASE_HOST: hbase
+      HBASE_PORT: "9090"
+    volumes:
+      - .:/work
+      - ./data:/data
+    depends_on:
+      hbase:
+        condition: service_healthy
+volumes:
+  hbase-data:

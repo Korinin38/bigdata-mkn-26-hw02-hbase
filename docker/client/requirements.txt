@@ -1,0 +1,10 @@
+happybase==1.2.0
+setuptools==80.9.0
+thriftpy2==0.5.2
+pytest==8.3.5
+six==1.17.0
+ply==3.11
+Cython==3.0.12
+iniconfig==2.1.0
+packaging==24.2
+pluggy==1.5.0
