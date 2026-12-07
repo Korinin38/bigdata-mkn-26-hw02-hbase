@@ -3,6 +3,55 @@ import argparse
 import json
 from pathlib import Path
 
+import happybase
+
+def create_rowkey(vehicle_id, event_time, event_id=''):
+    return vehicle_id+'|'+str(event_time).zfill(14)+'|'+event_id
+    
+def store_event_as_entry(event):
+    dct = {}
+    # cf1
+    if "vehicle_id" in event:
+        dct[b"cf1:vehicle_id"] = event["vehicle_id"].encode("ASCII")
+    if "event_id" in event:
+        dct[b"cf1:event_id"] = event["event_id"].encode("ASCII")
+    if "event_time" in event:
+        dct[b"cf1:event_time"] = int(event["event_time"]).to_bytes(32, "big")
+
+    #cf2
+    if "speed" in event:
+        dct[b"cf2:speed"] = int(event["speed"]).to_bytes(4, "big")
+    if "engine_temperature" in event:
+        dct[b"cf2:engine_temperature"] = int(event["engine_temperature"]).to_bytes(4, "big")
+
+    #cf3
+    if "alarm" in event:
+        dct[b"cf3:alarm"] = bool(event["alarm"]).to_bytes(1)
+
+    return dct
+    
+def restore_event_from_entry(entry):
+    event = {}
+    # cf1
+    if b"cf1:vehicle_id" in entry:
+        event["vehicle_id"] = entry[b"cf1:vehicle_id"].decode("ASCII")
+    if b"cf1:event_id" in entry:
+        event["event_id"] = entry[b"cf1:event_id"].decode("ASCII")
+    if b"cf1:event_time" in entry:
+        event["event_time"] = int.from_bytes(entry[b"cf1:event_time"], "big")
+
+    #cf2
+    if b"cf2:speed" in entry:
+        event["speed"] = int.from_bytes(entry[b"cf2:speed"], "big")
+    if b"cf2:engine_temperature" in entry:
+        event["engine_temperature"] = int.from_bytes(entry[b"cf2:engine_temperature"], "big")
+
+    #cf3
+    if b"cf3:alarm" in entry:
+        event["alarm"] = bool(int.from_bytes(entry[b"cf3:alarm"]))
+
+    return event
+
 
 class Storage:
     def __init__(self, connection, distributed=False):
@@ -11,23 +60,52 @@ class Storage:
 
     def create_schema(self):
         """Подготовить хранилище; distributed=True включает требования задания 2."""
-        raise NotImplementedError("Реализуйте создание хранилища")
+        # raise NotImplementedError("Реализуйте создание хранилища")
+        self.connection.create_table(name="all_events", families= {
+            "cf1": dict(max_versions=1, time_to_live=86400 * 30), # event_id, event_time, vehicle_id
+            "cf2": dict(max_versions=1, time_to_live=86400 * 30), # speed_engine_temperature
+            "cf3": dict(max_versions=1, time_to_live=86400 * 30)  # alarm
+        })
+        self.connection.create_table(name="alarm_events", families= {
+            "cf1": dict(max_versions=1, time_to_live=86400 * 30), # event_id, event_time, vehicle_id
+            "cf2": dict(max_versions=1, time_to_live=86400 * 30), # speed_engine_temperature
+            "cf3": dict(max_versions=1, time_to_live=86400 * 30)  # alarm
+        })
 
     def load(self, events):
         """Загрузить последовательность словарей событий."""
-        raise NotImplementedError("Реализуйте загрузку событий")
+        # raise NotImplementedError("Реализуйте загрузку событий")
+        all_events_table = self.connection.table("all_events")
+        alarm_events_table = self.connection.table("alarm_events")
+        # todo: batch processing
+        for event in events:
+            rowKey = create_rowkey(event["vehicle_id"], event["event_time"], event["event_id"]).encode("ASCII")
+            table_entry = store_event_as_entry(event)
+            if table_entry[b"cf3:alarm"] == True:
+                alarm_events_table.put(rowKey, table_entry)
+            all_events_table.put(rowKey, table_entry, timestamp=event["event_time"])
+
 
     def get_trip(self, vehicle_id, time_from, time_to):
         """Вернуть события автомобиля за [time_from, time_to) по (event_time, event_id)."""
-        raise NotImplementedError("Реализуйте получение истории автомобиля")
+        all_events_table = self.connection.table("all_events")
+        key_from = create_rowkey(vehicle_id, int(time_from)).encode("ASCII")
+        key_to = create_rowkey(vehicle_id, int(time_to)).encode("ASCII")
+        return list(all_events_table.scan(row_start=key_from, row_stop=key_to))
 
     def get_latest(self, vehicle_id, limit=20):
         """Вернуть последние события: event_time убывает, event_id возрастает при равенстве."""
-        raise NotImplementedError("Реализуйте получение последних событий")
+        all_events_table = self.connection.table("all_events")
+        return list(all_events_table.scan(reverse=True, limit=limit))
 
     def get_alarms(self, time_from, time_to):
         """Вернуть все поля аварий за [time_from, time_to) по (event_time, event_id)."""
         raise NotImplementedError("Реализуйте поиск аварий")
+
+    def delete_schema(self):
+        """Удобно для тестирования"""
+        self.connection.delete_table(name="all_events", disable=True)
+        self.connection.delete_table(name="alarm_events", disable=True)
 
 
 def read_events(path):
