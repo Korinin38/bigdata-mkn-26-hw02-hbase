@@ -260,3 +260,6 @@ def test_get_latest_partial_many():
     finally:
         storage.delete_schema()
         connection.close()
+
+# TODO: make alarm tests
+# TODO: make stress tests

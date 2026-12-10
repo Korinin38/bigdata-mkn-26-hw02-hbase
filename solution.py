@@ -6,11 +6,19 @@ from itertools import groupby
 
 import happybase
 
-def create_rowkey(vehicle_id, event_time='', event_id=''):
-    if event_time == '':
+
+def create_rowkey(vehicle_id, event_time=0, event_id=''):
+    if event_time == 0:
         return vehicle_id+'|'
     return vehicle_id+'|'+str(event_time).zfill(14)+'|'+event_id
-    
+
+
+def create_alarm_rowkey(event_time=0, event_id=''):
+    if event_time == 0:
+        return ''
+    return str(event_time).zfill(14)+'|'+event_id
+
+
 def store_event_as_entry(event):
     dct = {}
     # cf1
@@ -108,7 +116,8 @@ class Storage:
                 rowKey = create_rowkey(event["vehicle_id"], event["event_time"], event["event_id"]).encode("ASCII")
                 table_entry = store_event_as_entry(event)
                 if b"cf3:alarm" in table_entry and table_entry[b"cf3:alarm"] == True:
-                    alarm_events_table.put(rowKey, table_entry)
+                    alarmRowKey = create_alarm_rowkey(event["event_time"], event["event_id"]).encode("ASCII")
+                    alarm_events_table.put(alarmRowKey, table_entry)
                 time_batch.put(rowKey, table_entry)
             time_batch.send()
 
@@ -124,7 +133,7 @@ class Storage:
     def get_latest(self, vehicle_id, limit=20):
         """Вернуть последние события: event_time убывает, event_id возрастает при равенстве."""
         all_events_table = self.connection.table("all_events")
-        row_key = create_rowkey(vehicle_id, '').encode("ASCII")
+        row_key = create_rowkey(vehicle_id, 0).encode("ASCII")
         # print(list(all_events_table.scan(row_start=row_key)))
         events = list(all_events_table.scan(row_prefix=row_key, reverse=True, limit=limit))
         timestamps = [pair[0] for pair in events]
@@ -141,13 +150,16 @@ class Storage:
         events = events[:last_item_start]
         # TODO: make a test
         new_limit = limit - len(events)
-        prefix = create_rowkey(vehicle_id, timestamp.decode("ASCII")).encode("ASCII")
+        prefix = create_rowkey(vehicle_id, int(timestamp.decode("ASCII"))).encode("ASCII")
         return events + unravel_scan_result(all_events_table.scan(row_prefix=prefix, limit=new_limit))
 
 
     def get_alarms(self, time_from, time_to):
         """Вернуть все поля аварий за [time_from, time_to) по (event_time, event_id)."""
-        raise NotImplementedError("Реализуйте поиск аварий")
+        all_alarms_table = self.connection.table("alarm_events")
+        key_from = create_alarm_rowkey(int(time_from)).encode("ASCII")
+        key_to = create_alarm_rowkey(int(time_to)).encode("ASCII")
+        return unravel_scan_result(all_alarms_table.scan(row_start=key_from, row_stop=key_to))
 
     def delete_schema(self):
         """Удобно для тестирования"""
