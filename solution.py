@@ -2,7 +2,7 @@
 import argparse
 import json
 from pathlib import Path
-from bisect import bisect_left
+from itertools import groupby
 
 import happybase
 
@@ -59,6 +59,24 @@ def unravel_scan_result(list_of_tuples):
     list_of_dicts = [pair[1] for pair in list_of_tuples]
     return list_of_dicts
 
+def invert_event_id_order_inplace(data):
+    n = len(data)
+    i = 0
+    j = 0
+    while j < n:
+        i = j
+        et = data[i][b"cf1:event_time"]
+        j = i + 1
+        while j < n and data[j][b"cf1:event_time"] == et:
+            j += 1
+
+        l, r = i, j - 1
+        while l < r:
+            data[l], data[r] = data[r], data[l]
+            l += 1
+            r -= 1
+    return i
+
 class Storage:
     def __init__(self, connection, distributed=False):
         self.connection = connection
@@ -83,13 +101,16 @@ class Storage:
         # raise NotImplementedError("Реализуйте загрузку событий")
         all_events_table = self.connection.table("all_events")
         alarm_events_table = self.connection.table("alarm_events")
-        # todo: batch processing
-        for event in events:
-            rowKey = create_rowkey(event["vehicle_id"], event["event_time"], event["event_id"]).encode("ASCII")
-            table_entry = store_event_as_entry(event)
-            if b"cf3:alarm" in table_entry and table_entry[b"cf3:alarm"] == True:
-                alarm_events_table.put(rowKey, table_entry)
-            all_events_table.put(rowKey, table_entry, timestamp=event["event_time"])
+
+        for event_time, group in groupby(events, lambda e: e["event_time"]):
+            time_batch = all_events_table.batch(timestamp=event_time)
+            for event in group:
+                rowKey = create_rowkey(event["vehicle_id"], event["event_time"], event["event_id"]).encode("ASCII")
+                table_entry = store_event_as_entry(event)
+                if b"cf3:alarm" in table_entry and table_entry[b"cf3:alarm"] == True:
+                    alarm_events_table.put(rowKey, table_entry)
+                time_batch.put(rowKey, table_entry)
+            time_batch.send()
 
 
     def get_trip(self, vehicle_id, time_from, time_to):
@@ -109,21 +130,19 @@ class Storage:
         timestamps = [pair[0] for pair in events]
         print(timestamps)
         events = unravel_scan_result(events)
-        # TODO: backward scan is not reverted within timestamps
+        last_item_start = invert_event_id_order_inplace(events)
         if len(events) < limit:
             # less events overall
             return events
         timestamp = timestamps[-1].split(b'|')[1]
         print(timestamp)
-        # find all entries that start with timestamp
-        # TODO: simplify this; just make an O(n) partial list reversal, then cut the last part out
-        i = bisect_left(events, int.from_bytes(timestamp), key=lambda t: t[b"event_time"])
-        print(f"{timestamps[-1]} > {timestamp}:", timestamps[-1] > timestamp)
-        print(i)
-        events = events[:i]
+        assert timestamp == timestamps[last_item_start].split(b'|')[1]
+        print(last_item_start)
+        events = events[:last_item_start]
         # TODO: make a test
         new_limit = limit - len(events)
-        return unravel_scan_result(events) + unravel_scan_result(all_events_table.scan(row_prefix=timestamp, limit=new_limit))
+        prefix = create_rowkey(vehicle_id, timestamp.decode("ASCII")).encode("ASCII")
+        return events + unravel_scan_result(all_events_table.scan(row_prefix=prefix, limit=new_limit))
 
 
     def get_alarms(self, time_from, time_to):
