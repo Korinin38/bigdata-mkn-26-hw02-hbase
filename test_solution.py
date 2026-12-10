@@ -1,5 +1,5 @@
 import time
-from solution import Storage, create_rowkey, store_event_as_entry, restore_event_from_entry
+from solution import Storage, store_event_as_entry, restore_event_from_entry, create_rowkey, create_alarm_rowkey
 
 def test_conversion():
     event = {"event_id": "01",
@@ -77,7 +77,7 @@ def test_get_trip_simple():
         # the get_trip is correct
         assert len(result) == 1
         print(result[0])
-        assert restore_event_from_entry(result[0]) == event
+        assert result[0] == event
     finally:
         storage.delete_schema()
         connection.close()
@@ -117,7 +117,7 @@ def test_get_trip_interval():
         result = list(storage.get_trip(vehicle_id="1", time_from=timestamp, time_to=timestamp + 2))
         assert len(result) == 20
         for e, r in zip(events, result):
-            assert e == restore_event_from_entry(r)
+            assert e == r
 
     finally:
         storage.delete_schema()
@@ -139,7 +139,7 @@ def test_get_trip_strict_borders():
         result = list(storage.get_trip(vehicle_id="1", time_from=timestamp+1, time_to=timestamp + 2))
         assert len(result) == 10
         for e, r in zip(events[10:], result):
-            assert e == restore_event_from_entry(r)
+            assert e == r
 
     finally:
         storage.delete_schema()
@@ -170,7 +170,7 @@ def test_get_latest_simple():
         # the get_trip is correct
         assert len(result) == 1
         print(result[0])
-        assert restore_event_from_entry(result[0]) == event
+        assert result[0] == event
     finally:
         storage.delete_schema()
         connection.close()
@@ -192,14 +192,14 @@ def test_get_latest_exact():
         assert len(result) == 20
         print(result)
         for r in result[:10]:
-            assert restore_event_from_entry(r)["event_time"] == timestamp + 2
+            assert r["event_time"] == timestamp + 2
         for r in result[10:20]:
-            assert restore_event_from_entry(r)["event_time"] == timestamp + 1
+            assert r["event_time"] == timestamp + 1
 
         for r_prev, r_next in zip(result[:9], result[1:10]):
-            assert restore_event_from_entry(r_prev)["event_id"] < restore_event_from_entry(r_next)["event_id"]
+            assert r_prev["event_id"] < r_next["event_id"]
         for r_prev, r_next in zip(result[10:19], result[19:20]):
-            assert restore_event_from_entry(r_prev)["event_id"] < restore_event_from_entry(r_next)["event_id"]
+            assert r_prev["event_id"] < r_next["event_id"]
     finally:
         storage.delete_schema()
         connection.close()
@@ -219,16 +219,16 @@ def test_get_latest_partial():
 
         result = list(storage.get_latest(vehicle_id="1", limit=10))
         assert len(result) == 10
-        print(*[restore_event_from_entry(r) for r in result], sep="\n")
+        print(*result, sep="\n")
         for r in result[:5]:
-            assert restore_event_from_entry(r)["event_time"] == timestamp + 2
+            assert r["event_time"] == timestamp + 2
         for r in result[5:10]:
-            assert restore_event_from_entry(r)["event_time"] == timestamp + 1
+            assert r["event_time"] == timestamp + 1
 
         for r_prev, r_next in zip(result[:4], result[1:5]):
-            assert restore_event_from_entry(r_prev)["event_id"] < restore_event_from_entry(r_next)["event_id"]
+            assert r_prev["event_id"] < r_next["event_id"]
         for r_prev, r_next in zip(result[5:9], result[6:10]):
-            assert restore_event_from_entry(r_prev)["event_id"] < restore_event_from_entry(r_next)["event_id"]
+            assert r_prev["event_id"] < r_next["event_id"]
     finally:
         storage.delete_schema()
         connection.close()
@@ -247,16 +247,16 @@ def test_get_latest_partial_many():
 
         result = list(storage.get_latest(vehicle_id="1", limit=15))
         assert len(result) == 15
-        print(*[restore_event_from_entry(r) for r in result], sep="\n")
+        print(*[r for r in result], sep="\n")
         for r in result[:10]:
-            assert restore_event_from_entry(r)["event_time"] == timestamp + 2
+            assert r["event_time"] == timestamp + 2
         for r in result[10:15]:
-            assert restore_event_from_entry(r)["event_time"] == timestamp + 1
+            assert r["event_time"] == timestamp + 1
 
         for r_prev, r_next in zip(result[:9], result[1:10]):
-            assert restore_event_from_entry(r_prev)["event_id"] < restore_event_from_entry(r_next)["event_id"]
+            assert r_prev["event_id"] < r_next["event_id"]
         for r_prev, r_next in zip(result[10:14], result[11:15]):
-            assert restore_event_from_entry(r_prev)["event_id"] < restore_event_from_entry(r_next)["event_id"]
+            assert r_prev["event_id"] < r_next["event_id"]
     finally:
         storage.delete_schema()
         connection.close()

@@ -2,21 +2,25 @@
 import argparse
 import json
 from pathlib import Path
-from itertools import groupby
+from itertools import groupby, batched, islice
+from heapq import merge
 
-import happybase
+BATCH_SIZE = 10_000
+REGIONS = 4
+REGIONS_ZFILL = 1
 
 
 def create_rowkey(vehicle_id, event_time=0, event_id=''):
+    """Если хочется добавить региональную соль, делайте это в vehicle_id заранее!"""
     if event_time == 0:
-        return vehicle_id+'|'
-    return vehicle_id+'|'+str(event_time).zfill(14)+'|'+event_id
+        return vehicle_id + '|'
+    return vehicle_id + '|' + str(event_time).zfill(14) + '|' + event_id
 
 
 def create_alarm_rowkey(event_time=0, event_id=''):
     if event_time == 0:
         return ''
-    return str(event_time).zfill(14)+'|'+event_id
+    return str(event_time).zfill(14) + '|' + event_id
 
 
 def store_event_as_entry(event):
@@ -29,18 +33,19 @@ def store_event_as_entry(event):
     if "event_time" in event:
         dct[b"cf1:event_time"] = int(event["event_time"]).to_bytes(32, "big")
 
-    #cf2
+    # cf2
     if "speed" in event:
         dct[b"cf2:speed"] = int(event["speed"]).to_bytes(4, "big")
     if "engine_temperature" in event:
         dct[b"cf2:engine_temperature"] = int(event["engine_temperature"]).to_bytes(4, "big")
 
-    #cf3
+    # cf3
     if "alarm" in event:
         dct[b"cf3:alarm"] = bool(event["alarm"]).to_bytes(1)
 
     return dct
-    
+
+
 def restore_event_from_entry(entry):
     event = {}
     # cf1
@@ -51,21 +56,26 @@ def restore_event_from_entry(entry):
     if b"cf1:event_time" in entry:
         event["event_time"] = int.from_bytes(entry[b"cf1:event_time"], "big")
 
-    #cf2
+    # cf2
     if b"cf2:speed" in entry:
         event["speed"] = int.from_bytes(entry[b"cf2:speed"], "big")
     if b"cf2:engine_temperature" in entry:
         event["engine_temperature"] = int.from_bytes(entry[b"cf2:engine_temperature"], "big")
 
-    #cf3
+    # cf3
     if b"cf3:alarm" in entry:
         event["alarm"] = bool(int.from_bytes(entry[b"cf3:alarm"]))
 
     return event
 
-def unravel_scan_result(list_of_tuples):
-    list_of_dicts = [pair[1] for pair in list_of_tuples]
+
+def unravel_scan_result(list_of_tuples, restored=False):
+    if restored:
+        list_of_dicts = [restore_event_from_entry(pair[1]) for pair in list_of_tuples]
+    else:
+        list_of_dicts = [pair[1] for pair in list_of_tuples]
     return list_of_dicts
+
 
 def invert_event_id_order_inplace(data):
     n = len(data)
@@ -73,9 +83,9 @@ def invert_event_id_order_inplace(data):
     j = 0
     while j < n:
         i = j
-        et = data[i][b"cf1:event_time"]
+        et = data[i]["event_time"]
         j = i + 1
-        while j < n and data[j][b"cf1:event_time"] == et:
+        while j < n and data[j]["event_time"] == et:
             j += 1
 
         l, r = i, j - 1
@@ -85,6 +95,14 @@ def invert_event_id_order_inplace(data):
             r -= 1
     return i
 
+
+def get_hash(some_value):
+    """Выдаёт нужный str-формат для номера региона,
+    или вычисляет хеш и выдаёт в нужном формате для всего остального"""
+    return str(some_value).zfill(REGIONS_ZFILL) if type(some_value) is int and some_value < REGIONS \
+        else str(hash(some_value) % REGIONS).zfill(REGIONS_ZFILL)
+
+
 class Storage:
     def __init__(self, connection, distributed=False):
         self.connection = connection
@@ -93,14 +111,14 @@ class Storage:
     def create_schema(self):
         """Подготовить хранилище; distributed=True включает требования задания 2."""
         # raise NotImplementedError("Реализуйте создание хранилища")
-        self.connection.create_table(name="all_events", families= {
-            "cf1": dict(max_versions=1, time_to_live=86400 * 30), # event_id, event_time, vehicle_id
-            "cf2": dict(max_versions=1, time_to_live=86400 * 30), # speed_engine_temperature
+        self.connection.create_table(name="all_events", families={
+            "cf1": dict(max_versions=1, time_to_live=86400 * 30),  # event_id, event_time, vehicle_id
+            "cf2": dict(max_versions=1, time_to_live=86400 * 30),  # speed_engine_temperature
             "cf3": dict(max_versions=1, time_to_live=86400 * 30)  # alarm
         })
-        self.connection.create_table(name="alarm_events", families= {
-            "cf1": dict(max_versions=1, time_to_live=86400 * 30), # event_id, event_time, vehicle_id
-            "cf2": dict(max_versions=1, time_to_live=86400 * 30), # speed_engine_temperature
+        self.connection.create_table(name="alarm_events", families={
+            "cf1": dict(max_versions=1, time_to_live=86400 * 30),  # event_id, event_time, vehicle_id
+            "cf2": dict(max_versions=1, time_to_live=86400 * 30),  # speed_engine_temperature
             "cf3": dict(max_versions=1, time_to_live=86400 * 30)  # alarm
         })
 
@@ -110,49 +128,59 @@ class Storage:
         all_events_table = self.connection.table("all_events")
         alarm_events_table = self.connection.table("alarm_events")
 
-        for event_time, group in groupby(events, lambda e: e["event_time"]):
-            time_batch = all_events_table.batch(timestamp=event_time)
-            for event in group:
-                rowKey = create_rowkey(event["vehicle_id"], event["event_time"], event["event_id"]).encode("ASCII")
-                table_entry = store_event_as_entry(event)
-                if b"cf3:alarm" in table_entry and table_entry[b"cf3:alarm"] == True:
-                    alarmRowKey = create_alarm_rowkey(event["event_time"], event["event_id"]).encode("ASCII")
-                    alarm_events_table.put(alarmRowKey, table_entry)
-                time_batch.put(rowKey, table_entry)
-            time_batch.send()
-
+        for input_batch in batched(events, BATCH_SIZE):
+            for event_time, group in groupby(input_batch, lambda e: e["event_time"]):
+                time_batch = all_events_table.batch(timestamp=event_time)
+                for event in group:
+                    vehicle_id_regional = event["vehicle_id"]
+                    if self.distributed:
+                        # hash() здесь можно использовать: мы никогда не будем искать конкретный event_id
+                        vehicle_id_regional = vehicle_id_regional + get_hash(event["event_id"])
+                    rowKey = create_rowkey(vehicle_id_regional, event["event_time"], event["event_id"]).encode("ASCII")
+                    table_entry = store_event_as_entry(event)
+                    if b"cf3:alarm" in table_entry and table_entry[b"cf3:alarm"] == True:
+                        alarmRowKey = create_alarm_rowkey(event["event_time"], event["event_id"]).encode("ASCII")
+                        alarm_events_table.put(alarmRowKey, table_entry)
+                    time_batch.put(rowKey, table_entry)
+                time_batch.send()
 
     def get_trip(self, vehicle_id, time_from, time_to):
         """Вернуть события автомобиля за [time_from, time_to) по (event_time, event_id)."""
         all_events_table = self.connection.table("all_events")
-        key_from = create_rowkey(vehicle_id, int(time_from)).encode("ASCII")
-        key_to = create_rowkey(vehicle_id, int(time_to)).encode("ASCII")
-        # TODO: instead of list of tuples, return list of dicts
-        return unravel_scan_result(all_events_table.scan(row_start=key_from, row_stop=key_to))
+        region_codes = [vehicle_id]
+        if self.distributed:
+            region_codes = []
+            for i in range(REGIONS):
+                region_codes.append(vehicle_id + get_hash(i))
+
+        print(region_codes)
+        results = []
+        for r in region_codes:
+            key_from = create_rowkey(r, int(time_from)).encode("ASCII")
+            key_to = create_rowkey(r, int(time_to)).encode("ASCII")
+            results.append(
+                unravel_scan_result(all_events_table.scan(row_start=key_from, row_stop=key_to), restored=True))
+
+        print(results)
+        return merge(*results, key=lambda x: (x["event_time"], x["event_id"]))
 
     def get_latest(self, vehicle_id, limit=20):
         """Вернуть последние события: event_time убывает, event_id возрастает при равенстве."""
         all_events_table = self.connection.table("all_events")
-        row_key = create_rowkey(vehicle_id, 0).encode("ASCII")
-        # print(list(all_events_table.scan(row_start=row_key)))
-        events = list(all_events_table.scan(row_prefix=row_key, reverse=True, limit=limit))
-        timestamps = [pair[0] for pair in events]
-        print(timestamps)
-        events = unravel_scan_result(events)
-        last_item_start = invert_event_id_order_inplace(events)
-        if len(events) < limit:
-            # less events overall
-            return events
-        timestamp = timestamps[-1].split(b'|')[1]
-        print(timestamp)
-        assert timestamp == timestamps[last_item_start].split(b'|')[1]
-        print(last_item_start)
-        events = events[:last_item_start]
-        # TODO: make a test
-        new_limit = limit - len(events)
-        prefix = create_rowkey(vehicle_id, int(timestamp.decode("ASCII"))).encode("ASCII")
-        return events + unravel_scan_result(all_events_table.scan(row_prefix=prefix, limit=new_limit))
-
+        region_codes = [vehicle_id]
+        if self.distributed:
+            region_codes = []
+            for i in range(REGIONS):
+                region_codes.append(vehicle_id + get_hash(i))
+        results_with_extra = []
+        for r in region_codes:
+            row_key = create_rowkey(r, 0).encode("ASCII")
+            events = all_events_table.scan(row_prefix=row_key, reverse=True, limit=limit)
+            events = unravel_scan_result(events, restored=True)
+            invert_event_id_order_inplace(events)
+            results_with_extra.append(events)
+        print(results_with_extra, sep='\n')
+        return islice(merge(*results_with_extra, key=lambda x: (-x["event_time"], x["event_id"])), limit)
 
     def get_alarms(self, time_from, time_to):
         """Вернуть все поля аварий за [time_from, time_to) по (event_time, event_id)."""
