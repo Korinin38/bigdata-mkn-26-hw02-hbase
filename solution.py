@@ -2,10 +2,13 @@
 import argparse
 import json
 from pathlib import Path
+from bisect import bisect_left
 
 import happybase
 
-def create_rowkey(vehicle_id, event_time, event_id=''):
+def create_rowkey(vehicle_id, event_time='', event_id=''):
+    if event_time == '':
+        return vehicle_id+'|'
     return vehicle_id+'|'+str(event_time).zfill(14)+'|'+event_id
     
 def store_event_as_entry(event):
@@ -52,6 +55,9 @@ def restore_event_from_entry(entry):
 
     return event
 
+def unravel_scan_result(list_of_tuples):
+    list_of_dicts = [pair[1] for pair in list_of_tuples]
+    return list_of_dicts
 
 class Storage:
     def __init__(self, connection, distributed=False):
@@ -81,7 +87,7 @@ class Storage:
         for event in events:
             rowKey = create_rowkey(event["vehicle_id"], event["event_time"], event["event_id"]).encode("ASCII")
             table_entry = store_event_as_entry(event)
-            if table_entry[b"cf3:alarm"] == True:
+            if b"cf3:alarm" in table_entry and table_entry[b"cf3:alarm"] == True:
                 alarm_events_table.put(rowKey, table_entry)
             all_events_table.put(rowKey, table_entry, timestamp=event["event_time"])
 
@@ -91,12 +97,34 @@ class Storage:
         all_events_table = self.connection.table("all_events")
         key_from = create_rowkey(vehicle_id, int(time_from)).encode("ASCII")
         key_to = create_rowkey(vehicle_id, int(time_to)).encode("ASCII")
-        return list(all_events_table.scan(row_start=key_from, row_stop=key_to))
+        # TODO: instead of list of tuples, return list of dicts
+        return unravel_scan_result(all_events_table.scan(row_start=key_from, row_stop=key_to))
 
     def get_latest(self, vehicle_id, limit=20):
         """Вернуть последние события: event_time убывает, event_id возрастает при равенстве."""
         all_events_table = self.connection.table("all_events")
-        return list(all_events_table.scan(reverse=True, limit=limit))
+        row_key = create_rowkey(vehicle_id, '').encode("ASCII")
+        # print(list(all_events_table.scan(row_start=row_key)))
+        events = list(all_events_table.scan(row_prefix=row_key, reverse=True, limit=limit))
+        timestamps = [pair[0] for pair in events]
+        print(timestamps)
+        events = unravel_scan_result(events)
+        # TODO: backward scan is not reverted within timestamps
+        if len(events) < limit:
+            # less events overall
+            return events
+        timestamp = timestamps[-1].split(b'|')[1]
+        print(timestamp)
+        # find all entries that start with timestamp
+        # TODO: simplify this; just make an O(n) partial list reversal, then cut the last part out
+        i = bisect_left(events, int.from_bytes(timestamp), key=lambda t: t[b"event_time"])
+        print(f"{timestamps[-1]} > {timestamp}:", timestamps[-1] > timestamp)
+        print(i)
+        events = events[:i]
+        # TODO: make a test
+        new_limit = limit - len(events)
+        return unravel_scan_result(events) + unravel_scan_result(all_events_table.scan(row_prefix=timestamp, limit=new_limit))
+
 
     def get_alarms(self, time_from, time_to):
         """Вернуть все поля аварий за [time_from, time_to) по (event_time, event_id)."""
