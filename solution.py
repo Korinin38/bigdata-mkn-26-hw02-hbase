@@ -97,8 +97,12 @@ def invert_event_id_order_inplace(data):
 
 
 def get_hash(some_value):
-    """Выдаёт нужный str-формат для номера региона,
-    или вычисляет хеш и выдаёт в нужном формате для всего остального"""
+    """
+    Выдаёт нужный str-формат для номера региона,
+    или вычисляет хеш и выдаёт в нужном формате для всего остального
+
+    @note hash() здесь можно использовать: мы никогда не будем искать конкретный event_id
+    """
     return str(some_value).zfill(REGIONS_ZFILL) if type(some_value) is int and some_value < REGIONS \
         else str(hash(some_value) % REGIONS).zfill(REGIONS_ZFILL)
 
@@ -107,6 +111,11 @@ class Storage:
     def __init__(self, connection, distributed=False):
         self.connection = connection
         self.distributed = distributed
+
+    def _create_rowkey_regional(self, vehicle_id, event_time, event_id):
+        """Версия для учёта региональной соли без default аргументов"""
+        added_hash = get_hash(event_id) if self.distributed else ''
+        return create_rowkey(vehicle_id + added_hash, event_time, event_id)
 
     def create_schema(self):
         """Подготовить хранилище; distributed=True включает требования задания 2."""
@@ -132,16 +141,12 @@ class Storage:
             for event_time, group in groupby(input_batch, lambda e: e["event_time"]):
                 time_batch = all_events_table.batch(timestamp=event_time)
                 for event in group:
-                    vehicle_id_regional = event["vehicle_id"]
-                    if self.distributed:
-                        # hash() здесь можно использовать: мы никогда не будем искать конкретный event_id
-                        vehicle_id_regional = vehicle_id_regional + get_hash(event["event_id"])
-                    rowKey = create_rowkey(vehicle_id_regional, event["event_time"], event["event_id"]).encode("ASCII")
+                    row_key = self._create_rowkey_regional(event["vehicle_id"], event["event_time"], event["event_id"]).encode("ASCII")
                     table_entry = store_event_as_entry(event)
                     if b"cf3:alarm" in table_entry and table_entry[b"cf3:alarm"] == True:
-                        alarmRowKey = create_alarm_rowkey(event["event_time"], event["event_id"]).encode("ASCII")
-                        alarm_events_table.put(alarmRowKey, table_entry)
-                    time_batch.put(rowKey, table_entry)
+                        alarm_row_key = create_alarm_rowkey(event["event_time"], event["event_id"]).encode("ASCII")
+                        alarm_events_table.put(alarm_row_key, table_entry)
+                    time_batch.put(row_key, table_entry)
                 time_batch.send()
 
     def get_trip(self, vehicle_id, time_from, time_to):

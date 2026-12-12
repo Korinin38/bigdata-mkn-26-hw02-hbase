@@ -1,5 +1,5 @@
 import time
-from solution import Storage, store_event_as_entry, restore_event_from_entry, create_rowkey, create_alarm_rowkey
+from solution import Storage, store_event_as_entry, restore_event_from_entry, create_alarm_rowkey
 
 def test_conversion():
     event = {"event_id": "01",
@@ -12,10 +12,10 @@ def test_conversion():
     assert restore_event_from_entry(store_event_as_entry(event)) == event
 
 
-def test_create_schema_simple():
+def create_schema_simple(distributed):
     from hbase_client import connect
     connection = connect()
-    storage = Storage(connection)
+    storage = Storage(connection, distributed)
     try:
         storage.create_schema()
         event = {"event_id": "01",
@@ -26,7 +26,7 @@ def test_create_schema_simple():
         "alarm": False}
         storage.load([event])
 
-        row_key = create_rowkey(event["vehicle_id"], event["event_time"], event["event_id"])
+        row_key = storage._create_rowkey_regional(event["vehicle_id"], event["event_time"], event["event_id"])
 
         assert restore_event_from_entry(storage.connection.table("all_events").row(row_key)) == event
     finally:
@@ -34,17 +34,17 @@ def test_create_schema_simple():
         connection.close()
 
 
-def test_load_simple():
+def load_simple(distributed):
     from hbase_client import connect
     connection = connect()
     timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection)
+    storage = Storage(connection, distributed)
     try:
         storage.create_schema()
         events = [{"event_id": str(i).zfill(2), "vehicle_id":"1", "event_time": timestamp + i // 10} for i in range(0, 30)]
         print(len(events))
         storage.load(events)
-        rk = create_rowkey(vehicle_id=events[0]["vehicle_id"], event_time=events[0]["event_time"], event_id=events[0]["event_id"]).encode("ASCII")
+        rk = storage._create_rowkey_regional(vehicle_id=events[0]["vehicle_id"], event_time=events[0]["event_time"], event_id=events[0]["event_id"]).encode("ASCII")
         assert restore_event_from_entry(storage.connection.table("all_events").row(rk)) == events[0]
         assert len(list(storage.connection.table("all_events").scan())) == 30
 
@@ -53,11 +53,11 @@ def test_load_simple():
         connection.close()
 
 
-def test_get_trip_simple():
+def get_trip_simple(distributed):
     from hbase_client import connect
     connection = connect()
     timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection)
+    storage = Storage(connection, distributed)
     try:
         storage.create_schema()
         event = {"event_id": "01",
@@ -67,7 +67,7 @@ def test_get_trip_simple():
         "engine_temperature": 95,
         "alarm": False}
         storage.load([event])
-        row_key = create_rowkey(event["vehicle_id"], event["event_time"], event["event_id"])
+        row_key = storage._create_rowkey_regional(event["vehicle_id"], event["event_time"], event["event_id"])
 
         # the event is in the table
         assert restore_event_from_entry(storage.connection.table("all_events").row(row_key)) == event
@@ -83,11 +83,11 @@ def test_get_trip_simple():
         connection.close()
 
 
-def test_get_trip_no_vehicle():
+def get_trip_no_vehicle(distributed):
     from hbase_client import connect
     connection = connect()
     timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection)
+    storage = Storage(connection, distributed)
     try:
         storage.create_schema()
 
@@ -102,11 +102,11 @@ def test_get_trip_no_vehicle():
         connection.close()
 
 
-def test_get_trip_interval():
+def get_trip_interval(distributed):
     from hbase_client import connect
     connection = connect()
     timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection)
+    storage = Storage(connection, distributed)
     try:
         storage.create_schema()
 
@@ -124,11 +124,11 @@ def test_get_trip_interval():
         connection.close()
 
 
-def test_get_trip_strict_borders():
+def get_trip_strict_borders(distributed):
     from hbase_client import connect
     connection = connect()
     timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection)
+    storage = Storage(connection, distributed)
     try:
         storage.create_schema()
 
@@ -146,11 +146,11 @@ def test_get_trip_strict_borders():
         connection.close()
 
 
-def test_get_latest_simple():
+def get_latest_simple(distributed):
     from hbase_client import connect
     connection = connect()
     timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection)
+    storage = Storage(connection, distributed)
     try:
         storage.create_schema()
         event = {"event_id": "01",
@@ -160,7 +160,7 @@ def test_get_latest_simple():
         "engine_temperature": 95, 
         "alarm": False}
         storage.load([event])
-        row_key = create_rowkey(event["vehicle_id"], event["event_time"], event["event_id"])
+        row_key = storage._create_rowkey_regional(event["vehicle_id"], event["event_time"], event["event_id"])
 
         # the event is in the table
         assert restore_event_from_entry(storage.connection.table("all_events").row(row_key)) == event
@@ -176,11 +176,11 @@ def test_get_latest_simple():
         connection.close()
 
 
-def test_get_latest_exact():
+def get_latest_exact(distributed):
     from hbase_client import connect
     connection = connect()
     timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection)
+    storage = Storage(connection, distributed)
     try:
         storage.create_schema()
 
@@ -205,11 +205,11 @@ def test_get_latest_exact():
         connection.close()
 
 
-def test_get_latest_partial():
+def get_latest_partial(distributed):
     from hbase_client import connect
     connection = connect()
     timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection)
+    storage = Storage(connection, distributed)
     try:
         storage.create_schema()
 
@@ -233,11 +233,11 @@ def test_get_latest_partial():
         storage.delete_schema()
         connection.close()
 
-def test_get_latest_partial_many():
+def get_latest_partial_many(distributed):
     from hbase_client import connect
     connection = connect()
     timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection)
+    storage = Storage(connection, distributed)
     try:
         storage.create_schema()
 
@@ -261,5 +261,86 @@ def test_get_latest_partial_many():
         storage.delete_schema()
         connection.close()
 
+
+def test_create_schema_simple():
+    create_schema_simple(distributed=False)
+
+
+def test_load_simple():
+    load_simple(distributed=False)
+
+
+def test_get_trip_simple():
+    get_trip_simple(distributed=False)
+
+
+def test_get_trip_no_vehicle():
+    get_trip_no_vehicle(distributed=False)
+
+
+def test_get_trip_interval():
+    get_trip_interval(distributed=False)
+
+
+def test_get_trip_strict_borders():
+    get_trip_strict_borders(distributed=False)
+
+
+def test_get_latest_simple():
+    get_latest_simple(distributed=False)
+
+
+def test_get_latest_exact():
+    get_latest_exact(distributed=False)
+
+
+def test_get_latest_partial():
+    get_latest_partial(distributed=False)
+
+
+def test_get_latest_partial_many():
+    get_latest_partial_many(distributed=False)
+
+
+def test_create_schema_simple_distributed():
+    create_schema_simple(distributed=True)
+
+
+def test_load_simple_distributed():
+    load_simple(distributed=True)
+
+
+def test_get_trip_simple_distributed():
+    get_trip_simple(distributed=True)
+
+
+def test_get_trip_no_vehicle_distributed():
+    get_trip_no_vehicle(distributed=True)
+
+
+def test_get_trip_interval_distributed():
+    get_trip_interval(distributed=True)
+
+
+def test_get_trip_strict_borders_distributed():
+    get_trip_strict_borders(distributed=True)
+
+
+def test_get_latest_simple_distributed():
+    get_latest_simple(distributed=True)
+
+
+def test_get_latest_exact_distributed():
+    get_latest_exact(distributed=True)
+
+
+def test_get_latest_partial_distributed():
+    get_latest_partial(distributed=True)
+
+
+def test_get_latest_partial_many_distributed():
+    get_latest_partial_many(distributed=True)
+
 # TODO: make alarm tests
 # TODO: make stress tests
+# TODO: finalize README
