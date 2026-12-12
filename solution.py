@@ -133,7 +133,6 @@ class Storage:
 
     def load(self, events):
         """Загрузить последовательность словарей событий."""
-        # raise NotImplementedError("Реализуйте загрузку событий")
         all_events_table = self.connection.table("all_events")
         alarm_events_table = self.connection.table("alarm_events")
 

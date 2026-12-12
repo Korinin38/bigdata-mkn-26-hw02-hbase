@@ -12,15 +12,24 @@ def test_conversion():
     assert restore_event_from_entry(store_event_as_entry(event)) == event
 
 
-def create_schema_simple(distributed):
+def wrap_in_try_block(func, distributed, *args, **kwargs):
     from hbase_client import connect
     connection = connect()
+    timestamp = time.time_ns() // 1_000_000
     storage = Storage(connection, distributed)
     try:
+        func(storage, timestamp, *args, **kwargs)
+    finally:
+        storage.delete_schema()
+        connection.close()
+
+
+def create_schema_simple(distributed):
+    def body(storage, timestamp):
         storage.create_schema()
         event = {"event_id": "01",
         "vehicle_id": "1", 
-        "event_time": time.time_ns() // 1_000_000, 
+        "event_time": timestamp, 
         "speed": 114, 
         "engine_temperature": 95, 
         "alarm": False}
@@ -29,17 +38,12 @@ def create_schema_simple(distributed):
         row_key = storage._create_rowkey_regional(event["vehicle_id"], event["event_time"], event["event_id"])
 
         assert restore_event_from_entry(storage.connection.table("all_events").row(row_key)) == event
-    finally:
-        storage.delete_schema()
-        connection.close()
+
+    wrap_in_try_block(body, distributed)
 
 
 def load_simple(distributed):
-    from hbase_client import connect
-    connection = connect()
-    timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection, distributed)
-    try:
+    def body(storage, timestamp):
         storage.create_schema()
         events = [{"event_id": str(i).zfill(2), "vehicle_id":"1", "event_time": timestamp + i // 10} for i in range(0, 30)]
         print(len(events))
@@ -48,17 +52,11 @@ def load_simple(distributed):
         assert restore_event_from_entry(storage.connection.table("all_events").row(rk)) == events[0]
         assert len(list(storage.connection.table("all_events").scan())) == 30
 
-    finally:
-        storage.delete_schema()
-        connection.close()
+    wrap_in_try_block(body, distributed)
 
 
 def get_trip_simple(distributed):
-    from hbase_client import connect
-    connection = connect()
-    timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection, distributed)
-    try:
+    def body(storage, timestamp):
         storage.create_schema()
         event = {"event_id": "01",
         "vehicle_id": "1",
@@ -78,17 +76,12 @@ def get_trip_simple(distributed):
         assert len(result) == 1
         print(result[0])
         assert result[0] == event
-    finally:
-        storage.delete_schema()
-        connection.close()
+
+    wrap_in_try_block(body, distributed)
 
 
 def get_trip_no_vehicle(distributed):
-    from hbase_client import connect
-    connection = connect()
-    timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection, distributed)
-    try:
+    def body(storage, timestamp):
         storage.create_schema()
 
         events = [{"event_id": str(i).zfill(2), "vehicle_id":"1", "event_time": timestamp + i // 10} for i in range(0, 30)]
@@ -97,17 +90,12 @@ def get_trip_no_vehicle(distributed):
 
         result = list(storage.get_trip(vehicle_id="2", time_from=timestamp, time_to=timestamp + 1))
         assert len(result) == 0
-    finally:
-        storage.delete_schema()
-        connection.close()
+
+    wrap_in_try_block(body, distributed)
 
 
 def get_trip_interval(distributed):
-    from hbase_client import connect
-    connection = connect()
-    timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection, distributed)
-    try:
+    def body(storage, timestamp):
         storage.create_schema()
 
         events = [{"event_id": str(i).zfill(2), "vehicle_id":"1", "event_time": timestamp + i // 10} for i in range(0, 30)]
@@ -119,17 +107,11 @@ def get_trip_interval(distributed):
         for e, r in zip(events, result):
             assert e == r
 
-    finally:
-        storage.delete_schema()
-        connection.close()
+    wrap_in_try_block(body, distributed)
 
 
 def get_trip_strict_borders(distributed):
-    from hbase_client import connect
-    connection = connect()
-    timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection, distributed)
-    try:
+    def body(storage, timestamp):
         storage.create_schema()
 
         events = [{"event_id": str(i).zfill(2), "vehicle_id":"1", "event_time": timestamp + i // 10} for i in range(0, 30)]
@@ -141,17 +123,11 @@ def get_trip_strict_borders(distributed):
         for e, r in zip(events[10:], result):
             assert e == r
 
-    finally:
-        storage.delete_schema()
-        connection.close()
+    wrap_in_try_block(body, distributed)
 
 
 def get_latest_simple(distributed):
-    from hbase_client import connect
-    connection = connect()
-    timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection, distributed)
-    try:
+    def body(storage, timestamp):
         storage.create_schema()
         event = {"event_id": "01",
         "vehicle_id": "1", 
@@ -171,17 +147,12 @@ def get_latest_simple(distributed):
         assert len(result) == 1
         print(result[0])
         assert result[0] == event
-    finally:
-        storage.delete_schema()
-        connection.close()
+
+    wrap_in_try_block(body, distributed)
 
 
 def get_latest_exact(distributed):
-    from hbase_client import connect
-    connection = connect()
-    timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection, distributed)
-    try:
+    def body(storage, timestamp):
         storage.create_schema()
 
         events = [{"event_id": str(i).zfill(2), "vehicle_id":"1", "event_time": timestamp + i // 10} for i in range(0, 30)]
@@ -200,17 +171,12 @@ def get_latest_exact(distributed):
             assert r_prev["event_id"] < r_next["event_id"]
         for r_prev, r_next in zip(result[10:19], result[19:20]):
             assert r_prev["event_id"] < r_next["event_id"]
-    finally:
-        storage.delete_schema()
-        connection.close()
+
+    wrap_in_try_block(body, distributed)
 
 
 def get_latest_partial(distributed):
-    from hbase_client import connect
-    connection = connect()
-    timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection, distributed)
-    try:
+    def body(storage, timestamp):
         storage.create_schema()
 
         events = [{"event_id": str(i).zfill(2), "vehicle_id":"1", "event_time": timestamp + i // 10} for i in range(0, 25)]
@@ -229,16 +195,11 @@ def get_latest_partial(distributed):
             assert r_prev["event_id"] < r_next["event_id"]
         for r_prev, r_next in zip(result[5:9], result[6:10]):
             assert r_prev["event_id"] < r_next["event_id"]
-    finally:
-        storage.delete_schema()
-        connection.close()
+
+    wrap_in_try_block(body, distributed)
 
 def get_latest_partial_many(distributed):
-    from hbase_client import connect
-    connection = connect()
-    timestamp = time.time_ns() // 1_000_000
-    storage = Storage(connection, distributed)
-    try:
+    def body(storage, timestamp):
         storage.create_schema()
 
         events = [{"event_id": str(i).zfill(2), "vehicle_id":"1", "event_time": timestamp + i // 10} for i in range(0, 30)]
@@ -257,9 +218,8 @@ def get_latest_partial_many(distributed):
             assert r_prev["event_id"] < r_next["event_id"]
         for r_prev, r_next in zip(result[10:14], result[11:15]):
             assert r_prev["event_id"] < r_next["event_id"]
-    finally:
-        storage.delete_schema()
-        connection.close()
+
+    wrap_in_try_block(body, distributed)
 
 
 def test_create_schema_simple():
@@ -341,6 +301,9 @@ def test_get_latest_partial_distributed():
 def test_get_latest_partial_many_distributed():
     get_latest_partial_many(distributed=True)
 
+
+def test_get_alarms_simple():
+    pass
 # TODO: make alarm tests
 # TODO: make stress tests
 # TODO: finalize README
