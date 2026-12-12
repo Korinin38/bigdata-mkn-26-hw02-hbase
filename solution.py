@@ -142,7 +142,7 @@ class Storage:
                 for event in group:
                     row_key = self._create_rowkey_regional(event["vehicle_id"], event["event_time"], event["event_id"]).encode("ASCII")
                     table_entry = store_event_as_entry(event)
-                    if b"cf3:alarm" in table_entry and table_entry[b"cf3:alarm"] == True:
+                    if "alarm" in event and event["alarm"] == True:
                         alarm_row_key = create_alarm_rowkey(event["event_time"], event["event_id"]).encode("ASCII")
                         alarm_events_table.put(alarm_row_key, table_entry)
                     time_batch.put(row_key, table_entry)
@@ -191,7 +191,7 @@ class Storage:
         all_alarms_table = self.connection.table("alarm_events")
         key_from = create_alarm_rowkey(int(time_from)).encode("ASCII")
         key_to = create_alarm_rowkey(int(time_to)).encode("ASCII")
-        return unravel_scan_result(all_alarms_table.scan(row_start=key_from, row_stop=key_to))
+        return unravel_scan_result(all_alarms_table.scan(row_start=key_from, row_stop=key_to), restored=True)
 
     def delete_schema(self):
         """Удобно для тестирования"""

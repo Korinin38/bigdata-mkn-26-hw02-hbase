@@ -303,7 +303,37 @@ def test_get_latest_partial_many_distributed():
 
 
 def test_get_alarms_simple():
-    pass
-# TODO: make alarm tests
+    def body(storage, timestamp):
+        storage.create_schema()
+
+        events = [{"event_id": str(i).zfill(2), "vehicle_id":"1", "event_time": timestamp + i // 10,
+                   "alarm": ((i + 15) % 30 == 0)} for i in range(0, 30)]
+
+        storage.load(events)
+
+        result = list(storage.get_alarms(time_from=timestamp, time_to=timestamp+3))
+        assert len(result) == 1
+        assert result[0]["event_id"] == "15"
+        assert result[0] == events[15]
+
+    wrap_in_try_block(body, distributed=False)
+
+
+def test_get_alarms_many():
+    def body(storage, timestamp):
+        storage.create_schema()
+
+        events = [{"event_id": str(i).zfill(2), "vehicle_id":"1", "event_time": timestamp + i // 10,
+                   "alarm": True} for i in range(0, 30)]
+
+        storage.load(events)
+
+        result = list(storage.get_alarms(time_from=timestamp, time_to=timestamp+3))
+        assert len(result) == 30
+        for e, r in zip(events, result):
+            assert e == r
+    wrap_in_try_block(body, distributed=False)
+
+
 # TODO: make stress tests
 # TODO: finalize README
